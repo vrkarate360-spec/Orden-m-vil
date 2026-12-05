@@ -1,1 +1,74 @@
+name: Compilar BuscaEscena
 
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Si el proyecto se subió como .zip, se descomprime aquí
+      - name: Preparar proyecto
+        run: |
+          z=$(ls *.zip 2>/dev/null | head -1 || true)
+          if [ -n "$z" ]; then unzip -o -q "$z" -d _zip; fi
+          s=$(find . -path ./node_modules -prune -o -name settings.gradle.kts -print | grep -v '/build/' | head -1)
+          [ -n "$s" ] || { echo "No encuentro settings.gradle.kts"; exit 1; }
+          echo "PROJ=$(cd "$(dirname "$s")" && pwd)" >> $GITHUB_ENV
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Guardar modelos entre compilaciones
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: modelos
+          key: modelos-${{ hashFiles('**/tools/export_models.py') }}
+
+      - name: Preparar el modelo de IA
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          pip install --quiet torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet transformers==4.44.2 sentence-transformers==3.0.1 onnx==1.16.2 onnxruntime==1.19.2 pillow numpy==1.26.4
+          python "$PROJ/tools/export_models.py" modelos/assets modelos/test
+
+      - name: Copiar modelos al proyecto
+        run: |
+          mkdir -p "$PROJ/app/src/main/assets" "$PROJ/app/src/test/resources"
+          cp modelos/assets/* "$PROJ/app/src/main/assets/"
+          cp modelos/test/* "$PROJ/app/src/test/resources/"
+          ls -la "$PROJ/app/src/main/assets"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Comprobar tokenizador
+        run: cd "$PROJ" && gradle --no-daemon testDebugUnitTest
+
+      - name: Compilar APK
+        run: |
+          cd "$PROJ" && gradle --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/BuscaEscena.apk"
+
+      - name: Publicar en Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: BuscaEscena 1.0.${{ github.run_number }}
+          body: Descarga BuscaEscena.apk en el móvil y ábrelo para instalarlo.
+          files: BuscaEscena.apk
+          make_latest: true
